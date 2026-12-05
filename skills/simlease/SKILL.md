@@ -72,12 +72,14 @@ simlease gc
 ```
 
 For a reused simulator, the child inherits the kernel lock so `simlease gc`
-waits until any surviving child exits before restoring the device's original
-name. For a created disposable simulator, an unlocked abandoned session is
-delete-only. Never manually adopt a simulator whose name begins with `🔒`. If GC
-reports a cleanup failure, preserve the UDID and diagnostics for investigation
-and retry later. A live kernel lock remains authoritative even if its TTL or
-metadata looks stale, and corrupt registry content blocks mutation.
+skips the lock-held session and returns immediately while any surviving child
+runs; once the child exits, a subsequent `simlease gc`, `claim`, or `run`
+restores the device's original name. For a created disposable simulator, an
+unlocked abandoned session is delete-only. Never manually adopt a simulator
+whose name begins with `🔒`. If GC reports a cleanup failure, preserve the UDID
+and diagnostics for investigation and retry later. A live kernel lock remains
+authoritative even if its TTL or metadata looks stale, and corrupt registry
+content blocks mutation.
 
 ## Use legacy claims only when necessary
 

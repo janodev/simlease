@@ -128,7 +128,9 @@ Before merging a locking, session, or recovery change, verify:
 * The child starts only after boot readiness.
 * Setup, child, signal, cleanup, and persistence failures have deterministic
   state and observable diagnostics.
-* Abandoned session devices remain delete-only.
+* Unlocked abandoned sessions reconcile cleanly (reused devices have their
+  original name restored without deletion; created devices are deleted) and are
+  never adopted in place.
 * New crash paths appear in the [failure matrix](testing-strategy.md).
 * macOS UI changes preserve command exit status and automatic lock release on
   process death.

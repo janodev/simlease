@@ -14,7 +14,10 @@ introduced in commit `92213b6`. SimLease has three deliberately different
 coordination models:
 
 * `simlease run` and its `simlease with` alias supervise one complete workflow
-  on a new disposable simulator while retaining a kernel lock.
+  on an exclusively locked simulator — reusing an available matching ready
+  simulator on the latest compatible iOS runtime by default (leaving it warm
+  after restoring its name), or creating a disposable simulator when all
+  matching simulators are busy or `--fresh` is passed.
 * `simlease macos-ui` serializes one complete focus-sensitive desktop workflow
   behind a fixed host-wide kernel lock.
 * `claim`, `renew`, and `release` remain cooperative compatibility commands.
@@ -28,8 +31,8 @@ whenever one command or child shell can contain the complete workflow.
 | Component | Implemented responsibility |
 |---|---|
 | `simlease` CLI | Starts supervised Simulator sessions, serializes macOS UI work, manages legacy leases, reports status, runs GC, and focuses Simulator windows. |
-| `SessionManager` and `SimulatorSession` | Create a private simulator, retain its per-UDID lock, persist lifecycle state, and perform checked cleanup. |
-| `Allocator` | Serializes registry mutations, manages legacy claims, excludes session devices, and reconciles registered abandoned sessions delete-only. |
+| `SessionManager` and `SimulatorSession` | Reuse an available matching simulator or create a disposable one, retain its per-UDID lock (inheriting it into the child for reused sessions), persist lifecycle state, and perform checked name restoration or deletion. |
+| `Allocator` | Serializes registry mutations, manages legacy claims, excludes session devices, and reconciles unlocked abandoned sessions (restoring original names for reused devices and deleting created devices). |
 | `RegistryTransaction` | Holds the v2 global kernel lock and performs the one-time schema fence through the v1-compatible migration barrier. |
 | `FileLock` | Holds Darwin `flock` locks on persistent regular files with monotonic acquisition deadlines and explicit descriptor-inheritance policy. |
 | `LegacyMigrationLock` | Briefly uses v1's removable-directory protocol only while fencing schema 1 to schema 2. |
