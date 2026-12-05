@@ -2,8 +2,10 @@
 
 When several coding agents build and test iOS apps in parallel, one can install
 over another's simulator, change its state, or close it mid-test. SimLease gives
-each complete workflow a private disposable simulator and keeps ownership for as
-long as the workflow runs.
+each complete workflow an exclusively locked simulator (reusing an available
+warm simulator by default, or creating a private disposable simulator on
+contention or with `--fresh`) and keeps ownership for as long as the workflow
+runs.
 
 For macOS UI testing, SimLease also provides one host-wide lock so agents do not
 steal keyboard focus, move windows, or capture each other's screenshots.
@@ -142,16 +144,25 @@ unrelated commands later does not retain the crash-safe session lock.
 
 ## Crash and cleanup behavior
 
-- Normal completion, a child failure, or a boot-readiness failure attempts
-  checked shutdown and deletion before ownership is released.
+- Normal completion, a child failure, or a boot-readiness failure restores a
+  reused simulator's original name (leaving it warm) or performs checked
+  shutdown and deletion for a created disposable simulator before ownership is
+  released.
 - On `SIGINT` or `SIGTERM`, SimLease forwards the signal to the child, waits for
-  it to finish, cleans the simulator, and returns a signal-derived status.
-- If the supervisor crashes or receives `SIGKILL` after publishing the session,
-  the kernel releases its lock automatically. The direct child may survive, and
-  the registry row remains abandoned and delete-only; the next `simlease gc`,
-  `claim`, or `run` attempts simulator cleanup.
-- If deletion fails, the row remains quarantined with failure information. Run
-  `simlease gc` to retry, or use **Retry Cleanup** in SimLease.app.
+  it to finish, cleans up or restores the simulator, and returns a
+  signal-derived status.
+- If the supervisor crashes or receives `SIGKILL` after publishing the session:
+  - For a **reused** simulator, the child inherits the per-UDID kernel `flock`
+    descriptor, so `simlease gc` and other `simlease run` sessions leave the
+    device locked until the surviving child exits. Once the child exits, the
+    next `simlease gc`, `claim`, or `run` restores its original name and frees
+    the lease without deleting the simulator.
+  - For a **created disposable** simulator, the kernel releases the supervisor's
+    lock, the row remains abandoned and delete-only, and the next `simlease gc`,
+    `claim`, or `run` shuts down and deletes it.
+- If cleanup or name restoration fails, the row remains quarantined with failure
+  information. Run `simlease gc` to retry, or use **Retry Cleanup** in
+  SimLease.app.
 
 TTL never revokes a live session lock. One narrow gap remains: a crash after
 Simulator creation but before registry publication can leave an unregistered
@@ -173,10 +184,10 @@ SimLease.app is a menu-only utility that watches the shared registry:
 
 | Command | Behavior |
 |---|---|
-| `simlease run` / `simlease with` | Create a private disposable simulator, wait for readiness, run one command, and clean up. Options: `--label`, `--agent`, `--device`. |
+| `simlease run` / `simlease with` | Reuse an available matching simulator by default (preferring booted on the latest compatible iOS runtime), or create a private disposable one when busy or with `--fresh`, wait for readiness, run one command, and restore or delete on exit. Options: `--label`, `--agent`, `--device`, `--fresh`. |
 | `simlease macos-ui` | Wait for exclusive macOS UI automation access, then directly run one complete workflow. Options: `--label`, `--agent`, `--wait`. |
 | `simlease status` | Show cooperative leases and session ID/state; use `--json` for the registry document. |
-| `simlease gc` | Reap expired legacy leases and retry delete-only abandoned or quarantined sessions. Never reaps a lock-held session. |
+| `simlease gc` | Reap expired legacy leases and clean up unlocked abandoned or quarantined sessions (restoring reused names or deleting created simulators). Never reaps a lock-held session. |
 | `simlease focus <label\|udid>` | Bring a leased Simulator window to the front; omit the argument for the current worktree's cooperative lease. |
 | `simlease claim` | Lower-safety compatibility command: claim or reuse a sticky simulator for this worktree. Prints its UDID on stdout. |
 | `simlease renew` | Extend the current worktree's cooperative lease TTL. |
@@ -198,8 +209,9 @@ SimLease.app is a menu-only utility that watches the shared registry:
 - Allocation-critical Simulator discovery validates process status and JSON.
   Existing unreadable, corrupt, or unsupported registry data fails closed rather
   than becoming an empty ownership view.
-- Registered lockless sessions are abandoned and delete-only. They can be
-  deleted during reconciliation but never reused.
+- Registered lockless sessions are abandoned and cleaned up during
+  reconciliation (created simulators are deleted; reused simulators have their
+  original name restored) rather than adopted directly into a new session.
 
 ## Cooperative compatibility commands
 

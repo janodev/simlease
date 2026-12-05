@@ -74,11 +74,29 @@ public struct Device: Equatable {
     public let state: String
     public let runtime: String
     public let isAvailable: Bool
+    public let deviceTypeIdentifier: String?
+
+    public init(
+        udid: String,
+        name: String,
+        state: String,
+        runtime: String,
+        isAvailable: Bool,
+        deviceTypeIdentifier: String? = nil
+    ) {
+        self.udid = udid
+        self.name = name
+        self.state = state
+        self.runtime = runtime
+        self.isAvailable = isAvailable
+        self.deviceTypeIdentifier = deviceTypeIdentifier
+    }
 }
 
 public enum SimctlError: Error, CustomStringConvertible {
     case commandFailed(String, String)
     case malformedResponse(String, String)
+    case missingDevice(String, String)
 
     public var description: String {
         switch self {
@@ -86,6 +104,8 @@ public enum SimctlError: Error, CustomStringConvertible {
             return "simctl \(command) failed: \(detail)"
         case .malformedResponse(let command, let detail):
             return "simctl \(command) returned a malformed response: \(detail)"
+        case .missingDevice(let command, let detail):
+            return "simctl \(command) failed (device missing): \(detail)"
         }
     }
 }
@@ -165,7 +185,8 @@ public struct Simctl {
                     name: name,
                     state: state,
                     runtime: runtime,
-                    isAvailable: entry["isAvailable"] as? Bool ?? true))
+                    isAvailable: entry["isAvailable"] as? Bool ?? true,
+                    deviceTypeIdentifier: entry["deviceTypeIdentifier"] as? String))
             }
         }
         return result.sorted { $0.udid < $1.udid }
@@ -235,9 +256,14 @@ public struct Simctl {
     public func renameChecked(_ udid: String, to name: String, ignoreMissingDevice: Bool = false) throws {
         let arguments = ["rename", udid, name]
         let result = try runner.run(["xcrun", "simctl"] + arguments)
-        if result.status != 0, !(ignoreMissingDevice && result.indicatesMissingDevice) {
-            try check(result, for: arguments)
+        guard result.status != 0 else { return }
+        if result.indicatesMissingDevice {
+            if ignoreMissingDevice { return }
+            let stderr = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = stderr.isEmpty ? "exit status \(result.status)" : "exit status \(result.status): \(stderr)"
+            throw SimctlError.missingDevice(arguments.joined(separator: " "), detail)
         }
+        try check(result, for: arguments)
     }
 
     @discardableResult

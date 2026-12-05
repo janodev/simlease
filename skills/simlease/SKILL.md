@@ -43,9 +43,13 @@ Use `simlease with` as an equivalent alias. Use a ticket, branch, or concise
 task name as the label; omit it to use the current Git branch.
 
 Keep the entire build, install, launch, test, inspection, screenshot, and log
-collection inside the child command. SimLease creates and boots a private
-disposable simulator before starting the child, then shuts it down and deletes
-it after the child exits.
+collection inside the child command. By default, SimLease reuses an available
+matching simulator on the latest compatible iOS runtime (preferring an
+already-booted one) under an exclusive kernel lock, restores its name on exit,
+and leaves it warm for fast subsequent runs. If all matching simulators are busy
+or `--fresh` is passed, SimLease creates a private disposable simulator and
+shuts down and deletes it after the child exits. Use `--fresh` whenever a test
+requires a wiped OS/app state.
 
 Use these exported variables for every device operation:
 
@@ -67,11 +71,13 @@ simlease status
 simlease gc
 ```
 
-A published abandoned session is delete-only; never adopt its simulator. If GC
+For a reused simulator, the child inherits the kernel lock so `simlease gc`
+waits until any surviving child exits before restoring the device's original
+name. For a created disposable simulator, an unlocked abandoned session is
+delete-only. Never manually adopt a simulator whose name begins with `🔒`. If GC
 reports a cleanup failure, preserve the UDID and diagnostics for investigation
 and retry later. A live kernel lock remains authoritative even if its TTL or
-metadata looks stale, and corrupt registry content blocks mutation. Never
-manually take a simulator whose name begins with `🔒`.
+metadata looks stale, and corrupt registry content blocks mutation.
 
 ## Use legacy claims only when necessary
 

@@ -54,6 +54,12 @@ public final class FileLock {
         self.path = path
     }
 
+    public var fileDescriptor: Int32? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return descriptor >= 0 ? descriptor : nil
+    }
+
     public func acquire(timeout: TimeInterval = 20) throws {
         stateLock.lock()
         defer { stateLock.unlock() }

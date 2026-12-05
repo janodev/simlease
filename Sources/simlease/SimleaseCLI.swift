@@ -143,74 +143,14 @@ struct Run: ParsableCommand {
     }
 
     private func runCommand(_ arguments: [String], session: SimulatorSession) throws -> Int32 {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment
         environment["SIMLEASE_SESSION_ID"] = session.id
         environment["SIMULATOR_ID"] = session.udid
         environment["SIMULATOR_UDID"] = session.udid
-        process.environment = environment
-        process.standardError = FileHandle.standardError
-        process.standardInput = FileHandle.standardInput
-        process.standardOutput = FileHandle.standardOutput
-        try process.run()
-        let signalRelay = ChildSignalRelay(process: process)
-        process.waitUntilExit()
-        let forwardedSignal = signalRelay.stop()
-        if let forwardedSignal {
-            return 128 + forwardedSignal
-        }
-        switch process.terminationReason {
-        case .exit:
-            return process.terminationStatus
-        case .uncaughtSignal:
-            return 128 + process.terminationStatus
-        @unknown default:
-            return 1
-        }
-    }
-}
-
-private final class ChildSignalRelay {
-    private var active = true
-    private var forwardedSignal: Int32?
-    private let process: Process
-    private let queue = DispatchQueue(label: "simlease.child-signal-relay")
-    private var sources: [DispatchSourceSignal] = []
-
-    init(process: Process) {
-        self.process = process
-        for signalNumber in [SIGINT, SIGTERM] {
-            Darwin.signal(signalNumber, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: queue)
-            source.setEventHandler { [weak self] in
-                self?.forward(signalNumber)
-            }
-            source.resume()
-            sources.append(source)
-        }
-    }
-
-    func stop() -> Int32? {
-        queue.sync {
-            active = false
-            sources.forEach { $0.cancel() }
-        }
-        Darwin.signal(SIGINT, SIG_DFL)
-        Darwin.signal(SIGTERM, SIG_DFL)
-        return forwardedSignal
-    }
-
-    deinit {
-        if active { _ = stop() }
-    }
-
-    private func forward(_ signalNumber: Int32) {
-        guard active else { return }
-        if forwardedSignal == nil { forwardedSignal = signalNumber }
-        guard process.isRunning else { return }
-        _ = Darwin.kill(process.processIdentifier, signalNumber)
+        return try spawnSupervisedChild(
+            arguments: arguments,
+            environment: environment,
+            inheritedDescriptor: session.inheritedLockDescriptor)
     }
 }
 

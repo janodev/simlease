@@ -118,9 +118,9 @@ process is still using it.
 | Child exits nonzero | Cleanup still runs and the child status is preserved. A concurrent cleanup failure is reported separately and retains quarantine state. |
 | Boot or readiness fails | The child is not started; checked cleanup still runs. |
 | Supervisor receives `SIGINT` or `SIGTERM` | The signal is forwarded to the child; after the child exits, cleanup runs and the conventional `128 + signal` status is returned. |
-| Supervisor receives `SIGKILL` or crashes | The kernel releases its lock. The direct child may survive because an uncatchable death cannot forward a signal. The registered session remains abandoned and delete-only; the next successful `gc`, `claim`, or session start attempts cleanup. |
+| Supervisor receives `SIGKILL` or crashes | For a reused simulator, the child inherits the per-UDID kernel lock descriptor, so the simulator stays locked until the surviving child exits; afterward, the next `gc`, `claim`, or `run` restores its original name and frees the lease. For a created disposable simulator, the supervisor's lock drops and the next `gc`, `claim`, or `run` shuts down and deletes it. |
 | TTL expires while the session lock is held | GC leaves the session untouched. |
-| Shutdown or deletion fails | The record remains in `quarantined` state with failure detail and is never reused. Later GC may retry delete-only cleanup. |
+| Shutdown, deletion, or name restoration fails | The record remains in `quarantined` state with failure detail and is excluded from allocation. Later GC retries cleanup/restoration. |
 | Registry is unreadable or cannot decode | Mutating operations fail closed; corrupt bytes remain available for diagnosis. |
 | Legacy migration barrier remains held or has an incompatible file type | Schema 1 remains unchanged and mutation fails closed; v2 never removes the path by age. |
 | macOS UI command exits or crashes | The inherited host-lock descriptor closes and the next waiting workflow proceeds. No registry reconciliation is required. |

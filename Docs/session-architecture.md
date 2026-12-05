@@ -40,41 +40,51 @@ Ownership sources are ordered by strength:
 3. TTL, worktree, agent, label, and simulator name are diagnostic hints.
 
 No metadata condition may displace a live kernel owner. A lockless registered
-session is abandoned and delete-only; it is never a reusable simulator.
+session is abandoned and must be reconciled (deleting created devices or
+restoring reused device names) before its simulator can ever be allocated again.
 
 # Implemented Lifecycle
 
-1. **Create** - Under the global registry lock, resolve the device type and
-   runtime and create a uniquely named private simulator.
-2. **Own** - Acquire the UDID lock without waiting and persist the session in
-   `created` state. If locking or persistence fails, attempt immediate shutdown
-   and deletion.
+1. **Acquire or Create** - Under the global registry lock, reconcile abandoned
+   and expired leases (refreshing device inventory if any lease was freed),
+   resolve the target device type and latest compatible iOS runtime, and either
+   lock an available ready (`Booted` or `Shutdown`) matching simulator on that
+   runtime (preferring `Booted`) and rename it, or create a uniquely named
+   private disposable simulator when none is free or `--fresh` is requested.
+2. **Own** - Acquire the per-UDID lock without waiting and persist the session
+   in `created` state before renaming a reused simulator or booting a created
+   one. On startup failure, restore/delete or retain a `quarantined` recovery
+   record if restoration fails.
 3. **Boot** - Release the global lock, persist `booting`, execute `boot`, and
    block on `bootstatus <UDID> -b` while retaining the UDID lock.
-4. **Run** - Persist `running` and start the child with the session environment
-   and inherited streams.
+4. **Run** - Persist `running` and spawn the child via `posix_spawn` with the
+   session environment and inherited streams; for reused sessions, also inherit
+   the per-UDID kernel lock descriptor into the child so ownership survives
+   supervisor `SIGKILL`.
 5. **Clean** - Briefly reacquire the global registry lock to persist `cleaning`,
-   release it, and perform checked shutdown and deletion while the UDID lock
-   remains held. Reacquire the global lock to remove the registry record.
+   release it, and either restore a reused simulator's original display name
+   (leaving it warm) or perform checked shutdown and deletion for a created
+   simulator while the UDID lock remains held. Reacquire the global lock to
+   remove the registry record.
 6. **Unlock** - Release the UDID lock only after successful cleanup. On cleanup
    failure, persist `quarantined`, report the error, and retain ownership until
    the supervisor ends.
 
-The registry has no completed row: successful deletion removes the record.
+The registry has no completed row: successful cleanup removes the record.
 
 # Safety Invariants
 
 | ID | Implemented invariant |
 |---|---|
-| S1 | Every `run` creates a new disposable simulator; sessions never reuse pooled or abandoned devices. |
-| S2 | After `create` returns, the per-UDID lock is acquired before publication, boot, or child launch and remains held through cleanup. |
-| S3 | Same-worktree runs have distinct session IDs and UDIDs. |
+| S1 | Every `run` holds an exclusive per-UDID kernel lock on either an available matching ready simulator on the latest compatible iOS runtime (default) or a newly created disposable simulator (when busy or `--fresh`); reused devices retain their existing OS/app state and `--fresh` guarantees a wiped disposable device. |
+| S2 | The per-UDID lock is acquired before publication, rename/boot, or child launch and remains held through cleanup (and is inherited by the child for reused sessions). |
+| S3 | Same-worktree concurrent runs have distinct session IDs and UDIDs. |
 | S4 | Lock ownership ends by descriptor close, never by unlinking or age-based stealing. |
 | S5 | Allocation-critical `simctl` discovery rejects nonzero status, malformed JSON, unexpected shapes, and missing required identifiers. |
 | S6 | The child starts only after checked boot readiness succeeds. |
-| S7 | Cleanup failure retains a quarantined, delete-only record instead of reporting release success. |
-| S8 | GC does not reclaim a lock-held session regardless of TTL or worktree state. |
-| S9 | A lockless registered session may only be deleted, never adopted. |
+| S7 | Cleanup or rollback failure retains a quarantined record instead of reporting release success. |
+| S8 | GC does not reclaim a lock-held session regardless of TTL or worktree state (including a reused session whose child still holds the inherited lock after supervisor `SIGKILL`). |
+| S9 | A lockless registered session is reconciled (created devices deleted; reused devices renamed back to original name) before reuse, never adopted in place. |
 | S10 | After creation, all Simulator lifecycle operations use the explicit session UDID; names are presentation hints. |
 | S11 | Existing unreadable, corrupt, or unsupported registry data blocks mutation instead of becoming an empty ownership view. |
 | S12 | Schema 1 migrates to schema 2 under a brief v1-compatible directory barrier that v2 never steals by age; v2 flock ownership stays on a distinct inode and v1 readers reject schema 2. |
