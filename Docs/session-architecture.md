@@ -98,8 +98,12 @@ system calls. Only `EWOULDBLOCK` and `EAGAIN` mean contention.
 
 Lock files stay in place after release. This prevents split-inode ownership,
 where one process retains an old inode while another locks a replacement at the
-same path. Close-on-exec prevents the child from inheriting the supervisor's
-ownership descriptor.
+same path. Close-on-exec keeps `simctl` helpers and disposable-session children
+from inheriting lock descriptors. For reused sessions, `posix_spawn` explicitly
+passes only the per-UDID lock descriptor into the supervised child via
+`posix_spawn_file_actions_addinherit_np` (with `POSIX_SPAWN_CLOEXEC_DEFAULT`),
+so kernel ownership remains held until any surviving child exits even if the
+supervisor receives `SIGKILL`.
 
 The global lock covers registry transitions, reconciliation, device resolution,
 creation, and initial publication. Foreground-session final cleanup releases it
@@ -133,9 +137,9 @@ registry state preserve the infrastructure failure. Tests cover this precedence.
 | Setup fails before child launch | Skip the child and attempt checked cleanup while the lock remains held. |
 | Child exits nonzero | Attempt cleanup and preserve the child status; report any cleanup failure separately and retain quarantine state. |
 | Catchable termination | Forward to the child, wait, clean, and return the signal-derived status. |
-| Supervisor crash or `SIGKILL` after publication | Kernel ownership drops; the direct child may survive; the registry row remains and the next mutating reconciliation deletes the simulator. |
+| Supervisor crash or `SIGKILL` after publication | For a reused simulator, the child inherits the per-UDID kernel lock descriptor, so the simulator stays locked until the surviving child exits; afterward, the next mutating reconciliation restores its original name and removes the lease without deleting the simulator. For a created disposable simulator, kernel ownership drops immediately and the next mutating reconciliation shuts down and deletes it. |
 | Existing registry path is unreadable, cannot decode, or uses an unsupported schema | Retain corrupt bytes where applicable and fail closed for lifecycle mutation. |
-| Cleanup fails | Persist `quarantined` plus failure detail; keep the simulator delete-only. |
+| Cleanup fails | Persist `quarantined` plus failure detail; exclude the simulator from allocation until reconciliation retries restoration (reused) or deletion (created). |
 | TTL expires during a live session | Ignore expiry while its UDID lock is held. |
 
 # Compatibility Boundary

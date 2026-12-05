@@ -213,7 +213,6 @@ public struct SessionManager {
             from: present,
             deviceType: deviceType,
             runtimeID: runtimeID,
-            allowFallback: request.deviceName == nil,
             registry: registry)
 
         for device in candidates {
@@ -348,49 +347,22 @@ public struct SessionManager {
         from present: [Device],
         deviceType: (name: String, id: String),
         runtimeID: String,
-        allowFallback: Bool,
         registry: Registry
     ) -> [Device] {
-        let free = present.filter { device in
-            device.isAvailable
-                && device.runtime == runtimeID
-                && (device.state == "Booted" || device.state == "Shutdown")
-                && registry.leases[device.udid] == nil
-                && !device.name.hasPrefix("🔒")
-        }
-        let sortCandidates: ([Device]) -> [Device] = { devices in
-            devices.sorted { lhs, rhs in
+        present
+            .filter { device in
+                device.isAvailable
+                    && device.runtime == runtimeID
+                    && device.deviceTypeIdentifier == deviceType.id
+                    && (device.state == "Booted" || device.state == "Shutdown")
+                    && registry.leases[device.udid] == nil
+                    && !device.name.hasPrefix("🔒")
+            }
+            .sorted { lhs, rhs in
                 let lhsBooted = lhs.state == "Booted"
                 let rhsBooted = rhs.state == "Booted"
                 if lhsBooted != rhsBooted { return lhsBooted }
                 return lhs.udid < rhs.udid
             }
-        }
-        let exactMatches = sortCandidates(free.filter { device in
-            if let identifier = device.deviceTypeIdentifier {
-                return identifier == deviceType.id
-            }
-            return device.name == deviceType.name
-        })
-        guard allowFallback else { return exactMatches }
-
-        var ordered: [Device] = []
-        var seen: Set<String> = []
-        for device in exactMatches where seen.insert(device.udid).inserted {
-            ordered.append(device)
-        }
-        let iphones = sortCandidates(free.filter { device in
-            if let identifier = device.deviceTypeIdentifier {
-                return identifier.contains("iPhone")
-            }
-            return device.name.contains("iPhone")
-        })
-        for device in iphones where seen.insert(device.udid).inserted {
-            ordered.append(device)
-        }
-        for device in sortCandidates(free) where seen.insert(device.udid).inserted {
-            ordered.append(device)
-        }
-        return ordered
     }
 }

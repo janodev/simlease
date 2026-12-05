@@ -46,22 +46,30 @@ The implementation lives in [`Sources/SimLeaseCore`](../Sources/SimLeaseCore/),
 `simlease run [options] -- <command...>` performs this sequence:
 
 1. Acquire the global `registry.lock`, fence schema 1 when needed, load the
-   registry, and reconcile eligible
-   registered abandoned sessions.
-2. Resolve the requested device type and newest available iOS runtime, then
-   create a uniquely named disposable simulator.
-3. Acquire that UDID's kernel lock and persist a record in `created` state.
+   registry, and reconcile eligible registered abandoned or expired leases
+   (refreshing device inventory if any lease was freed).
+2. Resolve the target device type and newest compatible iOS runtime. By default,
+   acquire an available ready (`Booted` or `Shutdown`) simulator matching that
+   exact `deviceTypeIdentifier` and runtime (preferring `Booted`) and rename it
+   under its per-UDID kernel lock; if none is free or `--fresh` is passed,
+   create a uniquely named disposable simulator and acquire its per-UDID lock.
+3. Persist the session record in `created` state before renaming a reused
+   simulator or booting a created one.
 4. Release the global lock, transition through `booting`, run checked `boot` and
    blocking `bootstatus -b`, then transition to `running`.
-5. Start the child with inherited standard streams and export
-   `SIMULATOR_ID`, `SIMULATOR_UDID`, and `SIMLEASE_SESSION_ID`.
+5. Spawn the child with inherited standard streams (plus the inherited per-UDID
+   kernel lock descriptor for reused sessions) and export `SIMULATOR_ID`,
+   `SIMULATOR_UDID`, and `SIMLEASE_SESSION_ID`.
 6. After the child exits, briefly reacquire the global lock to persist
-   `cleaning`, release it for checked shutdown and deletion, then reacquire it to
-   remove the registry record. Release the per-UDID lock last.
+   `cleaning`, release it while restoring a reused simulator's original display
+   name (leaving it warm) or performing checked shutdown and deletion for a
+   created simulator, then reacquire it to remove the registry record. Release
+   the per-UDID lock last.
 
-Each invocation receives a new session ID and simulator, including concurrent
-or sequential runs from the same Git worktree. Names are presentation hints;
-every operation uses the exact UDID.
+Each concurrent invocation receives a distinct session ID and UDID, including
+concurrent runs from the same Git worktree; sequential runs reuse an available
+warm simulator by default unless `--fresh` is passed. Names are presentation
+hints; every lifecycle operation uses the exact UDID.
 
 # macOS UI Gate
 

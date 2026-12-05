@@ -221,9 +221,36 @@ extension SimulatorSessionTests {
 
         let session = try fixture.manager().start(fixture.request())
 
+        #expect(fixture.runner.calls.contains { call in
+            call.count == 5
+                && call.prefix(4) == ["xcrun", "simctl", "rename", "REAPED-1"]
+                && call[4].hasPrefix("🔒")
+        })
         #expect(session.udid == "VANISHING-1")
         #expect(session.reused)
         #expect(try RegistryStore.load(at: fixture.paths.registry).leases["REAPED-1"] == nil)
+        try session.finish()
+    }
+
+    @Test
+    func sessionRejectsMissingDeviceTypeIdentifierAndNeverCrossesDeviceTypesWithoutExplicitDevice() throws {
+        let fixture = try Fixture()
+        let json = """
+        {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-0":[\
+        {"udid":"NO-TYPE-IPHONE","name":"iPhone 17 Pro","state":"Booted","isAvailable":true},\
+        {"udid":"READY-IPAD","name":"iPad Air 13-inch (M4)","state":"Booted","isAvailable":true,\
+        "deviceTypeIdentifier":"dt-ipad"}]}}
+        """
+        fixture.runner.setResponse(
+            "xcrun simctl list -j devices",
+            ProcessResult(status: 0, stdout: json, stderr: ""))
+
+        var implicitRequest = fixture.request()
+        implicitRequest.deviceName = nil
+        let session = try fixture.manager().start(implicitRequest)
+
+        #expect(session.udid == "SESSION-1")
+        #expect(session.created)
         try session.finish()
     }
 }

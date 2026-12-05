@@ -74,10 +74,14 @@ struct SimulatorSessionTests {
                 deviceName: "iPhone 17 Pro")
         }
 
-        func stubDevices(_ devices: [(udid: String, name: String, state: String)]) {
+        func stubDevices(
+            _ devices: [(udid: String, name: String, state: String)],
+            deviceTypeIdentifier: String? = "dt-17"
+        ) {
             let entries = devices.map { device in
-                "{\"udid\":\"\(device.udid)\",\"name\":\"\(device.name)\","
-                    + "\"state\":\"\(device.state)\",\"isAvailable\":true}"
+                let typeField = deviceTypeIdentifier.map { ",\"deviceTypeIdentifier\":\"\($0)\"" } ?? ""
+                return "{\"udid\":\"\(device.udid)\",\"name\":\"\(device.name)\","
+                    + "\"state\":\"\(device.state)\",\"isAvailable\":true\(typeField)}"
             }.joined(separator: ",")
             let json = "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-27-0\":[\(entries)]}}"
             runner.setResponse(
