@@ -4,12 +4,15 @@ public struct SessionRequest {
     public var agent: String
     public var deviceName: String?
     public var label: String
+    public var reuseAvailable: Bool
     public var workdir: String
 
-    public init(label: String, agent: String, workdir: String, deviceName: String? = nil) {
+    public init(label: String, agent: String, workdir: String,
+                deviceName: String? = nil, reuseAvailable: Bool = true) {
         self.agent = agent
         self.deviceName = deviceName
         self.label = label
+        self.reuseAvailable = reuseAvailable
         self.workdir = workdir
     }
 }
@@ -26,17 +29,21 @@ public enum SimulatorSessionError: Error, CustomStringConvertible {
 }
 
 public final class SimulatorSession {
+    public let created: Bool
     public let deviceName: String
     public let id: String
     public let udid: String
+
+    public var reused: Bool { !created }
 
     private let deviceLock: FileLock
     private var finished = false
     private let paths: SimLeasePaths
     private let simctl: Simctl
 
-    init(id: String, udid: String, deviceName: String, deviceLock: FileLock,
-         paths: SimLeasePaths, simctl: Simctl) {
+    init(id: String, udid: String, deviceName: String, created: Bool,
+         deviceLock: FileLock, paths: SimLeasePaths, simctl: Simctl) {
+        self.created = created
         self.deviceLock = deviceLock
         self.deviceName = deviceName
         self.id = id
@@ -45,7 +52,9 @@ public final class SimulatorSession {
         self.udid = udid
     }
 
-    /// Deletes this session's disposable simulator and then releases ownership.
+    /// Releases this session's simulator: created disposable simulators are
+    /// shut down and deleted; reused existing simulators are renamed back and
+    /// left warm for the next run.
     ///
     /// If cleanup fails, the registry entry and kernel lock remain in place so
     /// another claimant cannot mistake the simulator for a reusable device.
@@ -64,8 +73,12 @@ public final class SimulatorSession {
         }
 
         do {
-            try simctl.shutdownChecked(udid)
-            try simctl.deleteChecked(udid)
+            if created {
+                try simctl.shutdownChecked(udid)
+                try simctl.deleteChecked(udid)
+            } else {
+                try simctl.renameChecked(udid, to: deviceName, ignoreMissingDevice: true)
+            }
         } catch {
             try? mutateRegistry { registry in
                 guard var lease = registry.leases[udid], lease.sessionID == id else {
@@ -135,8 +148,9 @@ public struct SessionManager {
         self.simctl = simctl
     }
 
-    /// Creates a private simulator and keeps its per-device lock for the
-    /// returned session's entire lifetime. Sessions never reuse pooled devices.
+    /// Acquires an exclusive per-device lock for a matching available simulator
+    /// when `request.reuseAvailable` is enabled, or creates a private disposable
+    /// simulator when none is free (or when `reuseAvailable` is false).
     public func start(_ request: SessionRequest) throws -> SimulatorSession {
         try RegistryTransaction.withLock(paths: paths) {
             var registry = try RegistryStore.load(at: paths.registry)
@@ -153,51 +167,179 @@ public struct SessionManager {
             }
 
             let requestedNames = request.deviceName.map { [$0] } ?? preferred
-            guard let deviceType = try simctl.preferredDeviceType(
-                from: requestedNames,
-                allowFallback: request.deviceName == nil),
-                  let runtimeID = try simctl.latestIOSRuntime(supporting: deviceType.id) else {
-                throw AllocatorError.noDeviceAvailable("no matching device type or iOS runtime found")
+            if request.reuseAvailable,
+               let reused = try startReusedSession(
+                   request,
+                   requestedNames: requestedNames,
+                   present: present,
+                   registry: &registry) {
+                return reused
+            }
+
+            return try startCreatedSession(
+                request,
+                requestedNames: requestedNames,
+                registry: &registry)
+        }
+    }
+
+    private func startReusedSession(
+        _ request: SessionRequest,
+        requestedNames: [String],
+        present: [Device],
+        registry: inout Registry
+    ) throws -> SimulatorSession? {
+        let candidates = reusableCandidates(
+            from: present,
+            requestedNames: requestedNames,
+            allowFallback: request.deviceName == nil,
+            registry: registry)
+
+        for device in candidates {
+            let deviceLock = FileLock(path: paths.deviceLock(for: device.udid))
+            do {
+                try deviceLock.acquire(timeout: 0)
+            } catch LockError.timedOut {
+                continue
             }
 
             let id = UUID().uuidString
             let shortID = String(id.prefix(8))
             let displayLabel = "\(request.label) [\(shortID)]"
-            let displayName = Allocator.lockedName(label: displayLabel, original: deviceType.name)
-            let udid = try simctl.create(
-                name: displayName,
-                deviceTypeID: deviceType.id,
-                runtimeID: runtimeID)
-            let deviceLock = FileLock(path: paths.deviceLock(for: udid))
+            let displayName = Allocator.lockedName(label: displayLabel, original: device.name)
+            var savedLease = false
 
             do {
-                try deviceLock.acquire(timeout: 0)
-                registry.leases[udid] = Lease(
+                registry.leases[device.udid] = Lease(
                     label: request.label,
                     agent: request.agent,
                     workdir: request.workdir,
-                    originalName: deviceType.name,
+                    originalName: device.name,
                     renamed: true,
-                    created: true,
+                    created: false,
                     sessionID: id,
                     sessionState: .created,
                     claimedAt: now(),
                     expiresAt: now().addingTimeInterval(7200))
                 try RegistryStore.save(registry, to: paths.registry)
+                savedLease = true
+                try simctl.renameChecked(device.udid, to: displayName)
             } catch {
+                if savedLease {
+                    _ = simctl.rename(device.udid, to: device.name)
+                    registry.leases.removeValue(forKey: device.udid)
+                    try? RegistryStore.save(registry, to: paths.registry)
+                }
                 deviceLock.release()
-                try? simctl.shutdownChecked(udid)
-                try? simctl.deleteChecked(udid)
                 throw error
             }
 
             return SimulatorSession(
                 id: id,
-                udid: udid,
-                deviceName: deviceType.name,
+                udid: device.udid,
+                deviceName: device.name,
+                created: false,
                 deviceLock: deviceLock,
                 paths: paths,
                 simctl: simctl)
         }
+
+        return nil
+    }
+
+    private func startCreatedSession(
+        _ request: SessionRequest,
+        requestedNames: [String],
+        registry: inout Registry
+    ) throws -> SimulatorSession {
+        guard let deviceType = try simctl.preferredDeviceType(
+            from: requestedNames,
+            allowFallback: request.deviceName == nil),
+              let runtimeID = try simctl.latestIOSRuntime(supporting: deviceType.id) else {
+            throw AllocatorError.noDeviceAvailable("no matching device type or iOS runtime found")
+        }
+
+        let id = UUID().uuidString
+        let shortID = String(id.prefix(8))
+        let displayLabel = "\(request.label) [\(shortID)]"
+        let displayName = Allocator.lockedName(label: displayLabel, original: deviceType.name)
+        let udid = try simctl.create(
+            name: displayName,
+            deviceTypeID: deviceType.id,
+            runtimeID: runtimeID)
+        let deviceLock = FileLock(path: paths.deviceLock(for: udid))
+
+        do {
+            try deviceLock.acquire(timeout: 0)
+            registry.leases[udid] = Lease(
+                label: request.label,
+                agent: request.agent,
+                workdir: request.workdir,
+                originalName: deviceType.name,
+                renamed: true,
+                created: true,
+                sessionID: id,
+                sessionState: .created,
+                claimedAt: now(),
+                expiresAt: now().addingTimeInterval(7200))
+            try RegistryStore.save(registry, to: paths.registry)
+        } catch {
+            deviceLock.release()
+            try? simctl.shutdownChecked(udid)
+            try? simctl.deleteChecked(udid)
+            throw error
+        }
+
+        return SimulatorSession(
+            id: id,
+            udid: udid,
+            deviceName: deviceType.name,
+            created: true,
+            deviceLock: deviceLock,
+            paths: paths,
+            simctl: simctl)
+    }
+
+    private func reusableCandidates(
+        from present: [Device],
+        requestedNames: [String],
+        allowFallback: Bool,
+        registry: Registry
+    ) -> [Device] {
+        let free = present.filter { device in
+            device.isAvailable
+                && registry.leases[device.udid] == nil
+                && !device.name.hasPrefix("🔒")
+        }
+        let sortCandidates: ([Device]) -> [Device] = { devices in
+            devices.sorted { lhs, rhs in
+                let lhsBooted = lhs.state == "Booted"
+                let rhsBooted = rhs.state == "Booted"
+                if lhsBooted != rhsBooted { return lhsBooted }
+                let runtimeOrder = lhs.runtime.compare(rhs.runtime, options: .numeric)
+                if runtimeOrder != .orderedSame { return runtimeOrder == .orderedDescending }
+                return lhs.udid < rhs.udid
+            }
+        }
+
+        var ordered: [Device] = []
+        var seen: Set<String> = []
+        for name in requestedNames {
+            let matching = sortCandidates(free.filter { $0.name == name })
+            for device in matching where seen.insert(device.udid).inserted {
+                ordered.append(device)
+            }
+        }
+        guard allowFallback else { return ordered }
+        let iosOnly = free.filter { $0.runtime.contains("iOS") }
+        let iphones = sortCandidates(iosOnly.filter { $0.name.contains("iPhone") })
+        for device in iphones where seen.insert(device.udid).inserted {
+            ordered.append(device)
+        }
+        let others = sortCandidates(iosOnly)
+        for device in others where seen.insert(device.udid).inserted {
+            ordered.append(device)
+        }
+        return ordered
     }
 }

@@ -79,7 +79,7 @@ struct Simlease: ParsableCommand {
 struct Run: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "run",
-        abstract: "Run a command with a private disposable simulator.",
+        abstract: "Run a command with an isolated simulator (reuses an available one by default).",
         aliases: ["with"])
 
     @Option(help: "Task label shown in the simulator window title (default: git branch).")
@@ -88,8 +88,11 @@ struct Run: ParsableCommand {
     @Option(help: "Agent name recorded in session metadata (default: detected from env).")
     var agent: String?
 
-    @Option(help: "Exact device type to create, e.g. 'iPhone 17 Pro'.")
+    @Option(help: "Exact device type to reuse or create, e.g. 'iPhone 17 Pro'.")
     var device: String?
+
+    @Flag(help: "Always create and delete a fresh disposable simulator instead of reusing an available one.")
+    var fresh = false
 
     @Argument(parsing: .remaining, help: "Command and arguments to run.")
     var command: [String] = []
@@ -105,10 +108,12 @@ struct Run: ParsableCommand {
             label: label ?? defaultLabel(),
             agent: agent ?? defaultAgent(),
             workdir: currentWorkdir(),
-            deviceName: device)
+            deviceName: device,
+            reuseAvailable: !fresh)
         let session = try SessionManager().start(request)
+        let startVerb = session.created ? "Created private" : "Reusing"
         stderrPrint(
-            "🔒 Created private \(session.deviceName) (\(session.udid.prefix(8))) "
+            "🔒 \(startVerb) \(session.deviceName) (\(session.udid.prefix(8))) "
                 + "for \"\(request.label)\" [session \(session.id.prefix(8))]")
 
         var commandError: Error?
@@ -125,7 +130,8 @@ struct Run: ParsableCommand {
 
         do {
             try session.finish()
-            stderrPrint("🧹 Deleted private \(session.deviceName) (\(session.udid.prefix(8)))")
+            let finishVerb = session.created ? "Deleted private" : "Released"
+            stderrPrint("🧹 \(finishVerb) \(session.deviceName) (\(session.udid.prefix(8)))")
         } catch {
             stderrPrint("⚠️ \(error)")
             cleanupError = error

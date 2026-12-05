@@ -232,10 +232,18 @@ public struct Simctl {
         }
     }
 
+    public func renameChecked(_ udid: String, to name: String, ignoreMissingDevice: Bool = false) throws {
+        let arguments = ["rename", udid, name]
+        let result = try runner.run(["xcrun", "simctl"] + arguments)
+        if result.status != 0, !(ignoreMissingDevice && result.indicatesMissingDevice) {
+            try check(result, for: arguments)
+        }
+    }
+
     @discardableResult
     public func rename(_ udid: String, to name: String) -> Bool {
         reportNonFatalFailure {
-            try runChecked(["rename", udid, name])
+            try renameChecked(udid, to: name)
         }
     }
 

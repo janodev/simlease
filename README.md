@@ -8,9 +8,12 @@ long as the workflow runs.
 For macOS UI testing, SimLease also provides one host-wide lock so agents do not
 steal keyboard focus, move windows, or capture each other's screenshots.
 
-- **Crash-safe sessions** — `simlease run` creates a new simulator, retains a
-  kernel lock, waits for boot readiness, supervises a command, then deletes the
-  simulator.
+- **Crash-safe sessions** — `simlease run` reuses an available matching
+  simulator by default (preferring an already-booted one) under an exclusive
+  kernel lock, creates a private disposable simulator only when all matching
+  simulators are busy or `--fresh` is passed, waits for boot readiness,
+  supervises the command, and then restores reused devices (leaving them warm)
+  or deletes created ones.
 - **Exclusive macOS UI** — `simlease macos-ui` queues complete desktop UI
   workflows behind one crash-released host lock.
 - **Recognizable windows** — session names include the task, a short session ID,
@@ -87,9 +90,11 @@ Inside the child, SimLease exports:
 | `SIMULATOR_UDID` | Alias of `SIMULATOR_ID` for tool compatibility. |
 | `SIMLEASE_SESSION_ID` | The unique lifecycle/session identifier. |
 
-Exiting the command or shell triggers checked shutdown and deletion. A nonzero
-child status is preserved; any concurrent cleanup failure is also reported and
-retained as quarantine state.
+Exiting the command or shell restores a reused simulator's original name and
+leaves it booted for fast reuse, or performs checked shutdown and deletion for a
+created disposable simulator (pass `--fresh` to always create and delete a fresh
+simulator). A nonzero child status is preserved; any concurrent cleanup failure
+is also reported and retained as quarantine state.
 
 ### macOS UI testing
 

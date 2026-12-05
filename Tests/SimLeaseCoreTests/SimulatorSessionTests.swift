@@ -249,3 +249,135 @@ struct SimulatorSessionTests {
         #expect(lease.sessionFailure?.contains("automatic cleanup failed") == true)
     }
 }
+
+extension SimulatorSessionTests {
+    @Test
+    func sessionReusesAvailableBootedSimulatorOverShutdownAndRestoresNameOnFinish() throws {
+        let fixture = try Fixture()
+        fixture.stubDevices([
+            (udid: "SHUTDOWN-1", name: "iPhone 17 Pro", state: "Shutdown"),
+            (udid: "BOOTED-1", name: "iPhone 17 Pro", state: "Booted"),
+        ])
+
+        let session = try fixture.manager().start(fixture.request())
+
+        #expect(session.udid == "BOOTED-1")
+        #expect(!session.created)
+        #expect(session.reused)
+        let lease = try #require(RegistryStore.load(at: fixture.paths.registry).leases["BOOTED-1"])
+        #expect(!lease.created)
+        #expect(lease.renamed)
+        #expect(lease.originalName == "iPhone 17 Pro")
+        #expect(lease.sessionID == session.id)
+        #expect(!fixture.runner.calls.contains { $0.prefix(3) == ["xcrun", "simctl", "create"] })
+        #expect(fixture.runner.calls.contains([
+            "xcrun", "simctl", "rename", "BOOTED-1",
+            "🔒 session-test [\(session.id.prefix(8))] · iPhone 17 Pro",
+        ]))
+
+        try session.finish()
+
+        #expect(try RegistryStore.load(at: fixture.paths.registry).leases.isEmpty)
+        #expect(fixture.runner.calls.contains(["xcrun", "simctl", "rename", "BOOTED-1", "iPhone 17 Pro"]))
+        #expect(!fixture.runner.calls.contains(["xcrun", "simctl", "shutdown", "BOOTED-1"]))
+        #expect(!fixture.runner.calls.contains(["xcrun", "simctl", "delete", "BOOTED-1"]))
+    }
+
+    @Test
+    func sessionCreatesOverflowSimulatorWhenMatchingSimulatorIsBusy() throws {
+        let fixture = try Fixture()
+        fixture.stubDevices([(udid: "EXISTING-1", name: "iPhone 17 Pro", state: "Booted")])
+
+        let first = try fixture.manager().start(fixture.request())
+        let second = try fixture.manager().start(fixture.request())
+
+        #expect(first.udid == "EXISTING-1")
+        #expect(first.reused)
+        #expect(second.udid == "SESSION-1")
+        #expect(second.created)
+        #expect(try RegistryStore.load(at: fixture.paths.registry).leases.count == 2)
+
+        try second.finish()
+        #expect(fixture.runner.calls.contains(["xcrun", "simctl", "delete", "SESSION-1"]))
+
+        try first.finish()
+        #expect(fixture.runner.calls.contains(["xcrun", "simctl", "rename", "EXISTING-1", "iPhone 17 Pro"]))
+        #expect(!fixture.runner.calls.contains(["xcrun", "simctl", "delete", "EXISTING-1"]))
+    }
+
+    @Test
+    func freshRequestCreatesDisposableSimulatorEvenWhenAvailableExists() throws {
+        let fixture = try Fixture()
+        fixture.stubDevices([(udid: "EXISTING-1", name: "iPhone 17 Pro", state: "Booted")])
+        var request = fixture.request()
+        request.reuseAvailable = false
+
+        let session = try fixture.manager().start(request)
+
+        #expect(session.udid == "SESSION-1")
+        #expect(session.created)
+        try session.finish()
+        #expect(fixture.runner.calls.contains(["xcrun", "simctl", "delete", "SESSION-1"]))
+    }
+
+    @Test
+    func sessionSkipsLockedNameAndExternallyLockedSimulators() throws {
+        let fixture = try Fixture()
+        fixture.stubDevices([
+            (udid: "LOCKED-NAME", name: "🔒 other · iPhone 17 Pro", state: "Booted"),
+            (udid: "FLOCKED-1", name: "iPhone 17 Pro", state: "Booted"),
+            (udid: "FREE-1", name: "iPhone 17 Pro", state: "Shutdown"),
+        ])
+        let externalLock = FileLock(path: fixture.paths.deviceLock(for: "FLOCKED-1"))
+        try externalLock.acquire(timeout: 0)
+        defer { externalLock.release() }
+
+        let session = try fixture.manager().start(fixture.request())
+
+        #expect(session.udid == "FREE-1")
+        #expect(session.reused)
+        try session.finish()
+    }
+
+    @Test
+    func abandonedReusedSessionRestoresOriginalNameWithoutDeletingOnGC() throws {
+        let fixture = try Fixture()
+        fixture.stubDevices([(udid: "EXISTING-1", name: "iPhone 17 Pro", state: "Booted")])
+        var session: SimulatorSession? = try fixture.manager().start(fixture.request())
+        let udid = try #require(session?.udid)
+        #expect(udid == "EXISTING-1")
+        session = nil
+        fixture.stubDevices([(udid: udid, name: "🔒 abandoned · iPhone 17 Pro", state: "Booted")])
+
+        #expect(try fixture.allocator().gc() == [udid])
+        #expect(fixture.runner.calls.contains(["xcrun", "simctl", "rename", udid, "iPhone 17 Pro"]))
+        #expect(!fixture.runner.calls.contains(["xcrun", "simctl", "delete", udid]))
+        #expect(try RegistryStore.load(at: fixture.paths.registry).leases.isEmpty)
+    }
+
+    @Test
+    func failedReusedCleanupQuarantinesAndRetriesNameRestore() throws {
+        let fixture = try Fixture()
+        fixture.stubDevices([(udid: "EXISTING-1", name: "iPhone 17 Pro", state: "Booted")])
+        let session = try fixture.manager().start(fixture.request())
+        fixture.runner.setResponse(
+            "xcrun simctl rename EXISTING-1 iPhone 17 Pro",
+            ProcessResult(status: 70, stdout: "", stderr: "busy"))
+
+        do {
+            try session.finish()
+            Issue.record("Expected rename cleanup to fail")
+        } catch {
+            let lease = try #require(
+                RegistryStore.load(at: fixture.paths.registry).leases["EXISTING-1"])
+            #expect(lease.sessionState == .quarantined)
+            #expect(lease.sessionFailure?.contains("busy") == true)
+        }
+
+        fixture.runner.setResponse(
+            "xcrun simctl rename EXISTING-1 iPhone 17 Pro",
+            ProcessResult(status: 0, stdout: "", stderr: ""))
+        try session.finish()
+        #expect(try RegistryStore.load(at: fixture.paths.registry).leases.isEmpty)
+    }
+}

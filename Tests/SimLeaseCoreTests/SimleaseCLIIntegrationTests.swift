@@ -52,14 +52,17 @@ struct SimleaseCLIIntegrationTests {
         }
 
         func run(childExit: Int32 = 0, bootstatusExit: Int32 = 0,
-                 deleteExit: Int32 = 0) throws -> CommandResult {
+                 deleteExit: Int32 = 0, extraArguments: [String] = [],
+                 fakeDevicesJSON: String? = nil) throws -> CommandResult {
             let child = directory.appendingPathComponent("child")
             try writeExecutable(Self.childScript, to: child)
 
             let process = Process()
             process.executableURL = executable
             process.arguments = [
-                "run", "--label", "cli-integration", "--", child.path, "--child-flag"
+                "run", "--label", "cli-integration",
+            ] + extraArguments + [
+                "--", child.path, "--child-flag",
             ]
             var environment = ProcessInfo.processInfo.environment
             environment["PATH"] = "\(fakeXcrun.deletingLastPathComponent().path):\(environment["PATH"] ?? "")"
@@ -67,6 +70,9 @@ struct SimleaseCLIIntegrationTests {
             environment["SIMLEASE_CHILD_LOG"] = childLog.path
             environment["SIMLEASE_FAKE_BOOTSTATUS_EXIT"] = "\(bootstatusExit)"
             environment["SIMLEASE_FAKE_DELETE_EXIT"] = "\(deleteExit)"
+            if let fakeDevicesJSON {
+                environment["SIMLEASE_FAKE_DEVICES_JSON"] = fakeDevicesJSON
+            }
             environment["SIMLEASE_FAKE_LOG"] = fakeLog.path
             environment["SIMLEASE_HOME"] = stateDirectory.path
             process.environment = environment
@@ -157,10 +163,16 @@ struct SimleaseCLIIntegrationTests {
         case "$1" in
           list)
             case "$3" in
-              devices) printf '%s%s\n' \
-                '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-0":[' \
-                '{"udid":"FAKE-SESSION-UDID","name":"🔒 fake session · iPhone 17 Pro",' \
-                '"state":"Booted","isAvailable":true}]}}' ;;
+              devices)
+                if [ -n "${SIMLEASE_FAKE_DEVICES_JSON:-}" ]; then
+                  printf '%s\n' "$SIMLEASE_FAKE_DEVICES_JSON"
+                else
+                  printf '%s%s\n' \
+                    '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-0":[' \
+                    '{"udid":"FAKE-SESSION-UDID","name":"🔒 fake session · iPhone 17 Pro",' \
+                    '"state":"Booted","isAvailable":true}]}}'
+                fi
+                ;;
               devicetypes) printf '%s%s\n' \
                 '{"devicetypes":[{"name":"iPhone 17 Pro",' \
                 '"identifier":"dt-17"}]}' ;;
@@ -171,6 +183,7 @@ struct SimleaseCLIIntegrationTests {
             esac
             ;;
           create) printf '%s\n' 'FAKE-SESSION-UDID' ;;
+          rename) ;;
           boot) ;;
           bootstatus) exit "${SIMLEASE_FAKE_BOOTSTATUS_EXIT:-0}" ;;
           shutdown) ;;
@@ -323,6 +336,59 @@ struct SimleaseCLIIntegrationTests {
         #expect(try RegistryStore.load(
             at: fixture.stateDirectory.appendingPathComponent("registry.json")).leases.isEmpty)
         let calls = try String(contentsOf: fixture.fakeLog, encoding: .utf8)
+        #expect(calls.contains("simctl delete FAKE-SESSION-UDID"))
+    }
+}
+
+extension SimleaseCLIIntegrationTests {
+    @Test
+    func runReusesAvailableSimulatorByDefaultAndLeavesItWarm() throws {
+        let fixture = try Fixture()
+        let devices = """
+        {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-0":[\
+        {"udid":"WARM-UDID","name":"iPhone 17 Pro","state":"Booted","isAvailable":true}]}}
+        """
+        let result = try fixture.run(fakeDevicesJSON: devices)
+
+        #expect(result.status == 0)
+        let childLines = try String(contentsOf: fixture.childLog, encoding: .utf8)
+            .split(separator: "\n")
+            .map(String.init)
+        #expect(childLines.count == 4)
+        #expect(childLines[0] == "WARM-UDID")
+        #expect(childLines[1] == "WARM-UDID")
+        #expect(!childLines[2].isEmpty)
+        #expect(result.stderr.contains("Reusing iPhone 17 Pro"))
+        #expect(result.stderr.contains("Released iPhone 17 Pro"))
+
+        let calls = try String(contentsOf: fixture.fakeLog, encoding: .utf8)
+        #expect(!calls.contains("simctl create"))
+        #expect(!calls.contains("simctl shutdown WARM-UDID"))
+        #expect(!calls.contains("simctl delete WARM-UDID"))
+        #expect(calls.contains("simctl rename WARM-UDID iPhone 17 Pro"))
+        #expect(try RegistryStore.load(
+            at: fixture.stateDirectory.appendingPathComponent("registry.json")).leases.isEmpty)
+    }
+
+    @Test
+    func runWithFreshFlagCreatesDisposableSimulatorEvenWhenAvailableExists() throws {
+        let fixture = try Fixture()
+        let devices = """
+        {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-0":[\
+        {"udid":"WARM-UDID","name":"iPhone 17 Pro","state":"Booted","isAvailable":true}]}}
+        """
+        let result = try fixture.run(extraArguments: ["--fresh"], fakeDevicesJSON: devices)
+
+        #expect(result.status == 0)
+        let childLines = try String(contentsOf: fixture.childLog, encoding: .utf8)
+            .split(separator: "\n")
+            .map(String.init)
+        #expect(childLines[0] == "FAKE-SESSION-UDID")
+        #expect(result.stderr.contains("Created private iPhone 17 Pro"))
+        #expect(result.stderr.contains("Deleted private iPhone 17 Pro"))
+
+        let calls = try String(contentsOf: fixture.fakeLog, encoding: .utf8)
+        #expect(calls.contains("simctl create"))
         #expect(calls.contains("simctl delete FAKE-SESSION-UDID"))
     }
 }

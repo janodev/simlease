@@ -18,15 +18,18 @@ simlease run [options] -- <command> [arguments...]
 
 `simlease with` is an equivalent alias. A session:
 
-* creates a uniquely named disposable simulator and unique session ID;
-* holds a per-UDID kernel lock from immediately after creation through cleanup;
+* reuses an available unleased matching simulator by default (preferring an
+  already-booted one), or creates a uniquely named disposable simulator when all
+  matching simulators are busy or `--fresh` is passed;
+* holds a per-UDID kernel lock from acquisition/creation through cleanup;
 * waits for Simulator boot readiness before starting the child;
 * exports `SIMULATOR_ID`, `SIMULATOR_UDID`, and `SIMLEASE_SESSION_ID`;
 * preserves the child's standard input, output, and error streams;
-* uses checked shutdown and deletion before releasing ownership; and
-* remains independent from every other run, including runs in the same worktree.
-
-The disposable model favors predictable isolation over warm-device reuse.
+* restores a reused simulator's original name (leaving it warm) or uses checked
+  shutdown and deletion for a created disposable simulator before releasing
+  ownership; and
+* remains independent from every other concurrent run, including runs in the
+  same worktree.
 
 # Authority Model
 
