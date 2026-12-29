@@ -1,5 +1,27 @@
 # SimLease
 
+**A simulator for each coding agent.**
+
+When several agents test iOS apps at once, one can install over another's app or
+close its simulator in the middle of a test. SimLease gives each agent its own
+simulator until it finishes.
+
+<img src="assets/windows.png" width="640" alt="Two simulators side by side. The title of each window names the task that is using it.">
+
+```sh
+simlease run --label "checkout-redesign" -- zsh
+```
+
+- **Fast.** It reuses simulators that are already booted.
+- **Clean when you need it.** `--fresh` creates a simulator, and deletes it
+  afterwards.
+- **Mac apps too.** `simlease macos-ui` lets one agent at a time use the mouse
+  and the keyboard.
+
+[Install](#install) · [Quickstart](#quickstart) · [Companion tools](#companion-tools)
+
+## What it does
+
 When several coding agents build and test iOS apps in parallel, one can install
 over another's simulator, change its state, or close it mid-test. SimLease gives
 each complete workflow an exclusively locked simulator (reusing an available
@@ -23,23 +45,7 @@ steal keyboard focus, move windows, or capture each other's screenshots.
 - **A menubar board** — SimLease.app shows leases and session state, focuses
   windows, reports status or cleanup errors, and can retry cleanup.
 
-## Companion tools
-
-Run multiple coding agents on one Mac with less resource contention, lighter
-simulators, and less disk clutter. Competing builds and desktop UI tests take
-turns while independent work continues in parallel.
-
-- [AgentBuild](https://github.com/janodev/agentbuild) coordinates builds and tests, reuses caches, and records results.
-- [AgentLease](https://github.com/janodev/agentlease) coordinates access to shared resources, reducing contention and preventing conflicting work.
-- [SimLease](https://github.com/janodev/simlease) provides disposable simulators, cleans them up afterward, and queues macOS UI automation.
-- [SimSlim](https://github.com/janodev/simslim) disables unneeded Simulator background services to reduce memory use.
-
-AgentLease, SimLease, and SimSlim work independently. AgentBuild is a build driver
-that runs supported project workflows and coordinates the other tools as needed.
-
 ## Install
-
-This is a private repository; cloning requires access to `janodev/simlease`.
 
 ```bash
 git clone https://github.com/janodev/simlease.git
@@ -223,6 +229,20 @@ use, and tools that ignore SimLease remain outside its protection.
 
 Use a distinct worktree, pass the exact returned UDID to every command, renew
 before TTL expiry, and release explicitly. Prefer `run` whenever possible.
+
+## Companion tools
+
+Run multiple coding agents on one Mac with less resource contention, lighter
+simulators, and less disk clutter. Competing builds and desktop UI tests take
+turns while independent work continues in parallel.
+
+- [AgentBuild](https://github.com/janodev/agentbuild) coordinates builds and tests, reuses caches, and records results.
+- [AgentLease](https://github.com/janodev/agentlease) coordinates access to shared resources, reducing contention and preventing conflicting work.
+- [SimLease](https://github.com/janodev/simlease) provides disposable simulators, cleans them up afterward, and queues macOS UI automation.
+- [SimSlim](https://github.com/janodev/simslim) disables unneeded Simulator background services to reduce memory use.
+
+AgentLease, SimLease, and SimSlim work independently. AgentBuild is a build driver
+that runs supported project workflows and coordinates the other tools as needed.
 
 ## Documentation
 
